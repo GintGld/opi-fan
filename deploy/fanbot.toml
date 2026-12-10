@@ -1,0 +1,13 @@
+# /etc/fanbot/fanbot.toml
+#
+# Your Telegram user id: start the bot with an empty list, send it /status,
+# and it answers "Not authorized. Your user id is ...". Put that number here.
+allowed_users = []
+
+socket = "/run/fand/fand.sock"
+poll_secs = 15
+repeat_alert_mins = 15
+
+# The token is read from the systemd credential (see fanbot.service).
+# For testing by hand you can instead set FANBOT_TOKEN or:
+# token_file = "/etc/fanbot/token"

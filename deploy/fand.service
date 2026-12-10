@@ -1,0 +1,31 @@
+[Unit]
+Description=Orange Pi 5 Plus fan control daemon
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/bin/fand --config /etc/fand/fand.toml
+# Runs after every stop, including crashes: puts the fan at 100 %.
+ExecStopPost=/usr/local/lib/fand/fan-failsafe.sh
+Restart=always
+RestartSec=2
+
+# /run/fand (socket) and /var/lib/fand (CSV log), created by systemd.
+RuntimeDirectory=fand
+RuntimeDirectoryMode=0755
+StateDirectory=fand
+
+# Runs as root because it writes sysfs; restrict everything else.
+# /sys and /dev stay writable under ProtectSystem=strict.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

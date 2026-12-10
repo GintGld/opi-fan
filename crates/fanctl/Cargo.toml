@@ -1,0 +1,13 @@
+[package]
+name = "fanctl"
+description = "Command-line client for fand"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fancore.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+humantime.workspace = true
+serde_json.workspace = true

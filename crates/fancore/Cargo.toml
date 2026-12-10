@@ -1,0 +1,21 @@
+[package]
+name = "fancore"
+description = "Hardware layer for Orange Pi 5 Plus fan control: thermal zones, sysfs PWM, tachometer, fan curve, daemon protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["tach"]
+# Tachometer input through the GPIO character device (/dev/gpiochipN)
+tach = ["dep:gpiocdev"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+gpiocdev = { version = "0.8", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

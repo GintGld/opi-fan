@@ -1,0 +1,44 @@
+# /etc/fand/fand.toml — configuration for the fan daemon.
+# Every key is optional; the values below are the defaults unless noted.
+
+socket = "/run/fand/fand.sock"
+# Members of this group can use fanctl and run the Telegram bot without sudo.
+socket_group = "fan"
+# One line per minute; ~3 MB per year.
+csv_log = "/var/lib/fand/samples.csv"
+csv_every_secs = 60
+
+interval_ms = 2000
+ema_alpha = 0.3
+history_hours = 24
+# zones = ["soc-thermal", "bigcore0-thermal", "bigcore1-thermal", "littlecore-thermal"]
+
+[pwm]
+# Header pin 7 = PWM14_M2 = controller febf0020.pwm (needs overlays=pwm14-m2).
+chip = "febf0020.pwm"
+channel = 0
+period_ns = 40000      # 25 kHz
+polarity = "normal"
+
+# Uncomment once the green wire gives pulses (pin 13 = GPIO1_A7 = gpiochip1 line 7).
+# [tach]
+# chip = "/dev/gpiochip1"
+# line = 7
+# pulses_per_rev = 2
+# window_ms = 1000
+
+[curve]
+# (°C, %) points; linear in between.
+points = [[40, 0], [50, 30], [60, 60], [70, 100]]
+hysteresis = 3.0
+min_running = 20.0
+max_step_down = 5.0
+
+[safety]
+force_full_at = 70.0
+hot_at = 75.0
+critical_at = 85.0
+level_hysteresis = 2.0
+max_sensor_failures = 3
+stall_rpm = 200.0
+stall_min_duty = 30.0
