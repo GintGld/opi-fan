@@ -35,6 +35,7 @@ min_running = 20.0
 max_step_down = 5.0
 
 [safety]
+default_manual_sec = 7200
 force_full_at = 70.0
 hot_at = 75.0
 critical_at = 85.0
