@@ -19,3 +19,5 @@ tokio.workspace = true
 clap.workspace = true
 log.workspace = true
 env_logger.workspace = true
+# Local time for the schedule.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

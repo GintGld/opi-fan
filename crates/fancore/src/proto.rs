@@ -27,6 +27,14 @@ pub enum Request {
         for_secs: Option<u64>,
     },
     Auto,
+    /// Use this policy (quiet, cool, ...) for `for_secs`, or with `None` until
+    /// the schedule next changes (without a schedule: until changed again).
+    SetPolicy {
+        name: String,
+        for_secs: Option<u64>,
+    },
+    /// Forget the policy chosen with `SetPolicy`: back to the schedule or the default.
+    ClearPolicy,
     /// Recent samples, oldest first, at most `max_points` (evenly thinned).
     History {
         minutes: u32,
@@ -39,6 +47,16 @@ pub enum Request {
 pub enum Mode {
     Auto,
     Manual,
+}
+
+/// Why the active policy is active.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicySource {
+    /// Chosen with `SetPolicy`.
+    Manual,
+    Schedule,
+    Default,
 }
 
 /// Ordered from harmless to worst, so levels can be compared with `>`.
@@ -74,6 +92,14 @@ pub struct Status {
     pub mode: Mode,
     /// Unix time at which a manual override expires.
     pub manual_until: Option<u64>,
+    /// Policy in charge when no override or safety level applies.
+    pub policy: String,
+    pub policy_source: PolicySource,
+    /// Unix time at which the policy may change (end of a hand-chosen
+    /// duration, or the next schedule change). None = until changed.
+    pub policy_until: Option<u64>,
+    /// The policy's target temperature (PI policies only).
+    pub target: Option<f32>,
     pub duty_percent: f32,
     pub max_temp: Option<f32>,
     pub smoothed_temp: Option<f32>,
@@ -156,6 +182,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
             r#"{"cmd":"set_manual","percent":40.0,"for_secs":600}"#
+        );
+        let p = Request::SetPolicy {
+            name: "cool".into(),
+            for_secs: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#"{"cmd":"set_policy","name":"cool","for_secs":null}"#
         );
         let back: Request = serde_json::from_str(r#"{"cmd":"status"}"#).unwrap();
         assert_eq!(back, Request::Status);

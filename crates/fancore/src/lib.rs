@@ -6,12 +6,16 @@
 
 pub mod curve;
 pub mod mock;
+pub mod pi;
+pub mod policy;
 pub mod proto;
 pub mod pwm;
 pub mod tach;
 pub mod thermal;
 
 pub use curve::{Curve, CurveConfig};
+pub use pi::{Pi, PiConfig};
+pub use policy::{Policy, PolicyConfig};
 pub use pwm::{FanActuator, PwmConfig, SysfsPwmFan};
 pub use tach::{NoTach, Tach};
 pub use thermal::{SysfsThermal, TempSource, ZoneReading};

@@ -3,11 +3,15 @@
 //!   fanctl status
 //!   fanctl set 60 --for 30m
 //!   fanctl auto
+//!   fanctl policy cool --for 2h
+//!   fanctl policy --clear
 //!   fanctl history --minutes 120
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use fancore::proto::{call, sparkline_range, Mode, Request, Response, Status, DEFAULT_SOCKET};
+use fancore::proto::{
+    call, sparkline_range, Mode, PolicySource, Request, Response, Status, DEFAULT_SOCKET,
+};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -35,6 +39,17 @@ enum Cmd {
     },
     /// Return to automatic control.
     Auto,
+    /// Show the control policy, or choose one (quiet, cool, curve, ...).
+    Policy {
+        name: Option<String>,
+        /// How long, e.g. 30m, 2h. Default: until the schedule next changes
+        /// (without a schedule: until changed).
+        #[arg(long = "for", value_parser = humantime::parse_duration, requires = "name")]
+        duration: Option<std::time::Duration>,
+        /// Forget the chosen policy: back to the schedule or the default.
+        #[arg(long, conflicts_with = "name")]
+        clear: bool,
+    },
     /// Sparkline of temperature and fan power.
     History {
         #[arg(short, long, default_value_t = 60)]
@@ -52,13 +67,32 @@ fn main() {
 }
 
 fn run(args: Args) -> Result<()> {
-    let req = match args.cmd.unwrap_or(Cmd::Status) {
+    let cmd = args.cmd.unwrap_or(Cmd::Status);
+    let policy_only = matches!(
+        cmd,
+        Cmd::Policy {
+            name: None,
+            clear: false,
+            ..
+        }
+    );
+    let req = match cmd {
         Cmd::Status => Request::Status,
         Cmd::Set { percent, duration } => Request::SetManual {
             percent,
             for_secs: duration.map(|d| d.as_secs().max(1)),
         },
         Cmd::Auto => Request::Auto,
+        Cmd::Policy { clear: true, .. } => Request::ClearPolicy,
+        Cmd::Policy {
+            name: Some(name),
+            duration,
+            ..
+        } => Request::SetPolicy {
+            name,
+            for_secs: duration.map(|d| d.as_secs().max(1)),
+        },
+        Cmd::Policy { .. } => Request::Status,
         Cmd::History { minutes, width } => Request::History {
             minutes,
             max_points: width,
@@ -71,6 +105,7 @@ fn run(args: Args) -> Result<()> {
     }
     match resp {
         Response::Ok => println!("ok"),
+        Response::Status(s) if policy_only => print_policy(&s),
         Response::Status(s) => print_status(&s),
         Response::History(h) if h.is_empty() => println!("no samples yet"),
         Response::History(h) => {
@@ -125,6 +160,7 @@ fn print_status(s: &Status) {
             );
         }
     }
+    print_policy(s);
     print!("fan     {:.0} %", s.duty_percent);
     match s.rpm {
         Some(r) => println!(", {r:.0} RPM"),
@@ -138,4 +174,27 @@ fn print_status(s: &Status) {
     for z in &s.zones {
         println!("  {:<22} {:.1} °C", z.name, z.celsius);
     }
+}
+
+fn print_policy(s: &Status) {
+    let source = match s.policy_source {
+        PolicySource::Manual => "chosen by hand",
+        PolicySource::Schedule => "schedule",
+        PolicySource::Default => "default",
+    };
+    let until = match s.policy_until {
+        Some(u) => {
+            let left = u.saturating_sub(fancore::unix_now());
+            format!(
+                ", {} left",
+                humantime::format_duration(std::time::Duration::from_secs(left))
+            )
+        }
+        None => String::new(),
+    };
+    let target = s
+        .target
+        .map(|t| format!(", target {t:.1} °C"))
+        .unwrap_or_default();
+    println!("policy  {}{target} ({source}{until})", s.policy);
 }

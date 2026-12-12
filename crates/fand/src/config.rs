@@ -1,6 +1,8 @@
+use crate::schedule::Schedule;
 use anyhow::{bail, Context, Result};
-use fancore::{CurveConfig, PwmConfig};
+use fancore::{CurveConfig, PiConfig, PolicyConfig, PwmConfig};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,7 +22,9 @@ pub struct Config {
     /// Control loop period.
     #[serde(default = "default_interval")]
     pub interval_ms: u64,
-    /// Smoothing for the curve input (0 < alpha <= 1; 1 = no smoothing).
+    /// Smoothing for the policy input (0 < alpha <= 1; 1 = no smoothing).
+    /// 0.1 at 2 s (~20 s time constant) keeps short load bursts from
+    /// spinning the fan up; safety levels use the raw maximum.
     #[serde(default = "default_alpha")]
     pub ema_alpha: f32,
     /// How much history `fanctl history` / the bot can see (kept in RAM).
@@ -34,8 +38,15 @@ pub struct Config {
     /// Tachometer input. Leave out until the tach wire works.
     #[serde(default)]
     pub tach: Option<TachConfig>,
+    /// Policy used when no schedule entry applies and none was chosen by hand.
+    #[serde(default = "default_policy")]
+    pub default_policy: String,
+    /// Named control policies (`[policy.quiet]`, ...).
+    #[serde(default = "default_policies")]
+    pub policy: BTreeMap<String, PolicyConfig>,
+    /// Optional time-of-day schedule. Unset = policies change only by hand.
     #[serde(default)]
-    pub curve: CurveConfig,
+    pub schedule: Option<Schedule>,
     #[serde(default)]
     pub safety: SafetyConfig,
 }
@@ -75,8 +86,8 @@ impl Default for SafetyConfig {
     fn default() -> Self {
         Self {
             default_manual_sec: 2 * 3600,
-            force_full_at: 70.0,
-            hot_at: 75.0,
+            force_full_at: 75.0,
+            hot_at: 80.0,
             critical_at: 85.0,
             level_hysteresis: 2.0,
             max_sensor_failures: 3,
@@ -96,7 +107,7 @@ fn default_interval() -> u64 {
     2000
 }
 fn default_alpha() -> f32 {
-    0.3
+    0.1
 }
 fn default_history_hours() -> u32 {
     24
@@ -106,6 +117,44 @@ fn default_ppr() -> u32 {
 }
 fn default_window() -> u64 {
     1000
+}
+fn default_policy() -> String {
+    "quiet".into()
+}
+fn default_policies() -> BTreeMap<String, PolicyConfig> {
+    let quiet = PiConfig {
+        target: 65.0,
+        min: 20.0,
+        max: 60.0,
+        escape_above: Some(72.0),
+        escape_release: Some(70.0),
+        kp: 1.5,
+        ki: 0.011,
+        deadband: 0.5,
+        max_step_down: Some(3.0),
+    };
+    let cool = PiConfig {
+        target: 58.0,
+        min: 30.0,
+        max: 100.0,
+        escape_above: None,
+        escape_release: None,
+        kp: 4.0,
+        ki: 0.03,
+        deadband: 0.5,
+        max_step_down: None,
+    };
+    let curve = CurveConfig {
+        points: vec![(45.0, 20.0), (55.0, 35.0), (65.0, 60.0), (72.0, 100.0)],
+        hysteresis: 3.0,
+        min_running: 20.0,
+        max_step_down: 5.0,
+    };
+    BTreeMap::from([
+        ("quiet".into(), PolicyConfig::Pi(quiet)),
+        ("cool".into(), PolicyConfig::Pi(cool)),
+        ("curve".into(), PolicyConfig::Curve(curve)),
+    ])
 }
 
 impl Default for Config {
@@ -126,8 +175,19 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if let Err(e) = self.curve.validate() {
-            bail!("[curve] {e}");
+        for (name, p) in &self.policy {
+            if let Err(e) = p.validate() {
+                bail!("[policy.{name}] {e}");
+            }
+        }
+        if !self.policy.contains_key(&self.default_policy) {
+            bail!(
+                "default_policy {:?} is not defined in [policy]",
+                self.default_policy
+            );
+        }
+        if let Some(Err(e)) = self.schedule.as_ref().map(|s| s.validate(&self.policy)) {
+            bail!("[schedule] {e}");
         }
         let s = &self.safety;
         if !(s.force_full_at <= s.hot_at && s.hot_at <= s.critical_at) {
@@ -158,5 +218,35 @@ mod tests {
         let cfg: Config = toml::from_str(text).unwrap();
         cfg.validate().unwrap();
         assert_eq!(cfg.pwm.chip, "febf0020.pwm");
+        assert_eq!(cfg.default_policy, "quiet");
+        assert!(cfg.schedule.is_some());
+        // The example spells out the built-in policies.
+        let defaults = Config::default().policy;
+        assert_eq!(
+            format!("{:?}", cfg.policy),
+            format!("{defaults:?}"),
+            "deploy/fand.toml and default_policies() differ"
+        );
+    }
+
+    #[test]
+    fn rejects_bad_policy_setups() {
+        let bad = |toml: &str| toml::from_str::<Config>(toml).unwrap().validate().is_err();
+        assert!(bad(r#"default_policy = "loud""#));
+        assert!(bad(r#"
+            [policy.p]
+            kind = "pi"
+            target = 65.0
+            min = 70.0
+            max = 60.0
+            kp = 1.0
+            ki = 0.01
+            "#));
+        assert!(bad(r#"
+            [schedule]
+            entries = [{ from = "23:00", to = "08:00", policy = "loud" }]
+            "#));
+        assert!(toml::from_str::<Config>("[policy.p]\nkind = \"pid\"").is_err());
+        assert!(toml::from_str::<Config>("[curve]\npoints = [[40, 0]]").is_err());
     }
 }

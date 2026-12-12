@@ -3,13 +3,14 @@
 
 mod config;
 mod controller;
+mod schedule;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use config::Config;
 use controller::Controller;
 use fancore::proto::{Request, Response};
-use fancore::{unix_now, Curve, FanActuator, SysfsPwmFan, SysfsThermal, Tach, TempSource};
+use fancore::{unix_now, FanActuator, SysfsPwmFan, SysfsThermal, Tach, TempSource};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -85,12 +86,7 @@ async fn main() -> Result<()> {
     };
 
     let history_cap = (cfg.history_hours as u64 * 3_600_000 / cfg.interval_ms) as usize;
-    let ctl: Shared<Controller> = Arc::new(Mutex::new(Controller::new(
-        cfg.safety.clone(),
-        Curve::new(cfg.curve.clone()),
-        cfg.ema_alpha,
-        history_cap,
-    )));
+    let ctl: Shared<Controller> = Arc::new(Mutex::new(Controller::new(&cfg, history_cap)));
 
     // The tach measurement blocks for its window, so it gets its own thread.
     let rpm: Shared<Option<f32>> = Arc::new(Mutex::new(None));
@@ -126,7 +122,8 @@ async fn main() -> Result<()> {
                 let readings = sensor.read();
                 let current_rpm = *rpm.lock().unwrap();
                 let mut c = ctl.lock().unwrap();
-                let duty = c.tick(readings, current_rpm, unix_now());
+                let utc_offset = chrono::Local::now().offset().local_minus_utc();
+                let duty = c.tick(readings, current_rpm, unix_now(), utc_offset);
                 let res = fan.set_percent(duty);
                 if let Err(e) = &res {
                     log::error!("setting fan to {duty:.0} %: {e:#}");
@@ -134,7 +131,7 @@ async fn main() -> Result<()> {
                 c.fan_write_result(res.is_ok());
                 if n.is_multiple_of(csv_every) {
                     if let Some(log) = csv.as_mut() {
-                        log.append(&c.status());
+                        log.append(&c.status(unix_now()));
                     }
                 }
                 n += 1;
@@ -241,7 +238,7 @@ fn lookup_gid(name: &str) -> Option<u32> {
         })
 }
 
-/// Append-only CSV: `unix_ts,max_temp,smoothed_temp,duty,rpm,level`.
+/// Append-only CSV: `unix_ts,max_temp,smoothed_temp,duty,rpm,level,policy`.
 struct CsvLog {
     file: fs::File,
 }
@@ -258,7 +255,7 @@ impl CsvLog {
             .open(path)
             .with_context(|| format!("opening {}", path.display()))?;
         if new {
-            writeln!(file, "unix_ts,max_temp,smoothed_temp,duty,rpm,level")?;
+            writeln!(file, "unix_ts,max_temp,smoothed_temp,duty,rpm,level,policy")?;
         }
         Ok(Self { file })
     }
@@ -266,7 +263,7 @@ impl CsvLog {
     fn append(&mut self, s: &fancore::proto::Status) {
         let f = |v: Option<f32>| v.map(|x| format!("{x:.1}")).unwrap_or_default();
         let line = format!(
-            "{},{},{},{:.0},{},{}\n",
+            "{},{},{},{:.0},{},{},{}\n",
             unix_now(),
             f(s.max_temp),
             f(s.smoothed_temp),
@@ -276,6 +273,7 @@ impl CsvLog {
                 .ok()
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_default(),
+            s.policy,
         );
         if let Err(e) = self.file.write_all(line.as_bytes()) {
             log::warn!("csv log: {e}");

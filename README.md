@@ -3,14 +3,14 @@
 Fan and temperature control for an Orange Pi 5 Plus with a Noctua NF-A4x10 5V PWM fan, in Rust.
 
 ```
-fancore   library: thermal zones, sysfs PWM, tachometer, fan curve, socket protocol, simulator
+fancore   library: thermal zones, sysfs PWM, tachometer, fan curve, PI controller, socket protocol, simulator
 fand      daemon (root): control loop, safety levels, CSV log, Unix socket
 fanctl    CLI client
 fanbot    Telegram bot (unprivileged), talks to fand through the socket
 ```
 
 Only `fand` touches hardware. `fanctl` and `fanbot` can only send a handful of fixed
-commands (status, set speed, auto, history), so a bug in the bot cannot do anything worse
+commands (status, set speed, auto, policy, history), so a bug in the bot cannot do anything worse
 than change the fan speed.
 
 ## Hardware this assumes
@@ -52,7 +52,8 @@ When it stops for any reason, systemd runs `fan-failsafe.sh`, which puts the fan
 4. Put that id in `allowed_users` in `/etc/fanbot/fanbot.toml`, then
    `sudo systemctl restart fanbot`.
 
-Commands: `/status` (with buttons), `/fan 60`, `/fan 100 30m`, `/auto`, `/history 180`.
+Commands: `/status` (with buttons, including 🤫 Quiet / ❄️ Cool), `/fan 60`, `/fan 100 30m`, `/auto`,
+`/policy`, `/policy cool 2h`, `/policy clear`, `/history 180`.
 Alerts are sent when the level changes, repeated every 15 min while it is not normal,
 and when fand stops answering.
 
@@ -62,6 +63,9 @@ and when fand stops answering.
 fanctl                     # status
 fanctl set 60 --for 30m    # manual override with expiry
 fanctl auto
+fanctl policy              # which policy is active and why
+fanctl policy cool --for 2h
+fanctl policy --clear      # back to the schedule / default_policy
 fanctl history -m 120      # sparklines of temperature and fan power
 fanctl --json status
 ```
@@ -70,10 +74,17 @@ fanctl --json status
 
 Every 2 s fand reads all thermal zones and takes the maximum.
 
-* **Curve**: the smoothed maximum goes through `[curve].points` (linear interpolation).
-  The fan speeds up immediately, but only slows down once it is `hysteresis` °C cooler, by
-  at most `max_step_down` points per tick. Requests below `min_running` become either
-  `min_running` or 0 %, so the fan never sits at a stall-prone duty.
+* **Policies** (`[policy.<name>]`) turn the smoothed maximum into a fan power:
+  * `kind = "pi"`: a PI controller holding `target` °C within `min`..`max` %. The built-in
+    `quiet` holds 65 °C at 20–60 % (the cap is lifted above `escape_above`); `cool` holds
+    58 °C at 30–100 %. Switching policy, or leaving a manual override or a forced 100 %,
+    continues from the current fan power instead of jumping.
+  * `kind = "curve"`: `points` with linear interpolation. The fan speeds up immediately, but
+    only slows down once it is `hysteresis` °C cooler, by at most `max_step_down` points per
+    tick. Requests below `min_running` become either `min_running` or 0 %.
+* **Which policy**, highest priority first: a safety level, a manual fan override
+  (`fanctl set`), a policy chosen by hand (`fanctl policy`, held until the next schedule change
+  unless given `--for`), the optional `[schedule]` (local time), then `default_policy`.
 * **Levels** use the raw maximum: `warm` (≥ `force_full_at`) forces 100 % and ignores
   manual overrides, then `hot`, `critical`. Each is left only `level_hysteresis` °C below
   its threshold.
@@ -94,8 +105,9 @@ cargo run -p fand -- --mock --socket /tmp/fand.sock
 cargo run -p fanctl -- --socket /tmp/fand.sock history
 ```
 
-`--mock` uses a small thermal model (fake load, fake fan, fake tach), so the curve and
-alerts can be tried on any Linux machine.
+`--mock` uses a thermal model built from load sweeps on the real board (10 min idle, 10 min
+full load, repeating; fake fan and tach), so the policies and alerts can be tried on any Linux
+machine.
 
 ## Not done yet
 

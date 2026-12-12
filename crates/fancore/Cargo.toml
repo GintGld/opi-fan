@@ -1,6 +1,6 @@
 [package]
 name = "fancore"
-description = "Hardware layer for Orange Pi 5 Plus fan control: thermal zones, sysfs PWM, tachometer, fan curve, daemon protocol"
+description = "Hardware layer for Orange Pi 5 Plus fan control: thermal zones, sysfs PWM, tachometer, fan curve, PI controller, daemon protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

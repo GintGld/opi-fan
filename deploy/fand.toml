@@ -9,9 +9,15 @@ csv_log = "/var/lib/fand/samples.csv"
 csv_every_secs = 60
 
 interval_ms = 2000
-ema_alpha = 0.3
+# Smoothing of the policy input; 0.1 at 2 s ≈ 20 s time constant, so short
+# load bursts do not spin the fan up. Safety levels use the raw maximum.
+ema_alpha = 0.1
 history_hours = 24
 # zones = ["soc-thermal", "bigcore0-thermal", "bigcore1-thermal", "littlecore-thermal"]
+
+# Policy used when no schedule entry applies and nothing was chosen by hand
+# (fanctl policy / the bot's /policy).
+default_policy = "quiet"
 
 [pwm]
 # Header pin 7 = PWM14_M2 = controller febf0020.pwm (needs overlays=pwm14-m2).
@@ -27,17 +33,52 @@ polarity = "normal"
 # pulses_per_rev = 2
 # window_ms = 1000
 
-[curve]
-# (°C, %) points; linear in between.
-points = [[40, 0], [50, 30], [60, 60], [70, 100]]
+# PI policies hold a target temperature (the smoothed maximum) within an
+# output range. Gains are starting values from the load sweep.
+[policy.quiet]
+kind = "pi"
+target = 65.0
+min = 20.0
+max = 60.0
+escape_above = 72.0      # lift max to 100 % above this temperature...
+escape_release = 70.0    # ...and restore it below this one
+kp = 1.5                 # % per °C
+ki = 0.011               # % per °C·s
+deadband = 0.5           # °C without integration (default 0.5)
+max_step_down = 3.0      # % per tick (default: unlimited)
+
+[policy.cool]
+kind = "pi"
+target = 58.0
+min = 30.0
+max = 100.0
+kp = 4.0
+ki = 0.03
+deadband = 0.5
+
+# The classic curve: (°C, %) points, linear in between.
+[policy.curve]
+kind = "curve"
+points = [[45, 20], [55, 35], [65, 60], [72, 100]]
 hysteresis = 3.0
 min_running = 20.0
 max_step_down = 5.0
 
+# Optional (not a default). Leave the whole section out, or set
+# enabled = false, to switch policies only by hand. Local time; ranges may
+# wrap past midnight; uncovered minutes use default_policy. A policy chosen
+# by hand holds until the next change here, unless given a duration.
+[schedule]
+enabled = true
+entries = [
+  { from = "23:00", to = "08:00", policy = "quiet" },
+  { from = "08:00", to = "23:00", policy = "cool" },
+]
+
 [safety]
 default_manual_sec = 7200
-force_full_at = 70.0
-hot_at = 75.0
+force_full_at = 75.0
+hot_at = 80.0
 critical_at = 85.0
 level_hysteresis = 2.0
 max_sensor_failures = 3

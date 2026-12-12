@@ -5,7 +5,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
-use fancore::proto::{self, sparkline_range, Level, Mode, Request, Response, Status};
+use fancore::proto::{self, sparkline_range, Level, Mode, PolicySource, Request, Response, Status};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,6 +75,8 @@ enum Cmd {
     Fan(String),
     #[command(description = "back to automatic control")]
     Auto,
+    #[command(description = "show or choose the policy, e.g. /policy cool 2h or /policy clear", parse_with=raw_args)]
+    Policy(String),
     #[command(description = "temperature history, e.g. /history or /history 180 (minutes)", parse_with=raw_args)]
     History(String),
 }
@@ -130,7 +132,23 @@ fn format_status(s: &Status) -> String {
             humantime::format_duration(Duration::from_secs(u.saturating_sub(fancore::unix_now())))
         ),
     };
-    out += "<pre>";
+    let source = match s.policy_source {
+        PolicySource::Manual => "chosen",
+        PolicySource::Schedule => "schedule",
+        PolicySource::Default => "default",
+    };
+    out += &format!("🎛 {}", esc(&s.policy));
+    if let Some(t) = s.target {
+        out += &format!(" → {t:.0} °C");
+    }
+    out += &format!(" · {source}");
+    if let Some(u) = s.policy_until {
+        out += &format!(
+            ", {} left",
+            humantime::format_duration(Duration::from_secs(u.saturating_sub(fancore::unix_now())))
+        );
+    }
+    out += "\n<pre>";
     for z in &s.zones {
         out += &format!(
             "{:<20} {:>5.1}\n",
@@ -153,6 +171,7 @@ fn keyboard() -> InlineKeyboardMarkup {
             b("60 %", "fan:60"),
             b("100 %", "fan:100"),
         ],
+        vec![b("🤫 Quiet", "policy:quiet"), b("❄️ Cool", "policy:cool")],
         vec![
             b("🔄 Refresh", "refresh"),
             b("📈 1 h", "hist:60"),
@@ -212,6 +231,26 @@ fn parse_fan_args(args: &str) -> Result<Request> {
     Ok(Request::SetManual { percent, for_secs })
 }
 
+/// Parse "/policy", "/policy clear", "/policy quiet" or "/policy cool 2h".
+fn parse_policy_args(args: &str) -> Result<Request> {
+    let mut it = args.split_whitespace();
+    let Some(name) = it.next() else {
+        return Ok(Request::Status);
+    };
+    if name == "clear" {
+        return Ok(Request::ClearPolicy);
+    }
+    let for_secs = it
+        .next()
+        .map(|d| humantime::parse_duration(d).map(|d| d.as_secs().max(1)))
+        .transpose()
+        .context("duration like 30m, 2h")?;
+    Ok(Request::SetPolicy {
+        name: name.to_string(),
+        for_secs,
+    })
+}
+
 async fn apply(cfg: &Config, req: Request) -> String {
     match fand(cfg, req).await {
         Ok(Response::Ok) => match fand(cfg, Request::Status).await {
@@ -251,6 +290,15 @@ async fn on_command(bot: Bot, msg: Message, cmd: Cmd, cfg: Arc<Config>) -> Respo
             Err(e) => (format!("⚠️ {}", esc(&format!("{e:#}"))), false),
         },
         Cmd::Auto => (apply(&cfg, Request::Auto).await, true),
+        Cmd::Policy(args) => match parse_policy_args(&args) {
+            Ok(Request::Status) => match fand(&cfg, Request::Status).await {
+                Ok(Response::Status(s)) => (format_status(&s), true),
+                Ok(other) => (format!("⚠️ unexpected answer {other:?}"), false),
+                Err(e) => (format!("❌ {}", esc(&format!("{e:#}"))), false),
+            },
+            Ok(req) => (apply(&cfg, req).await, true),
+            Err(e) => (format!("⚠️ {}", esc(&format!("{e:#}"))), false),
+        },
         Cmd::History(args) => {
             let minutes = args.trim().parse().unwrap_or(60u32).clamp(1, 24 * 60);
             match history_text(&cfg, minutes).await {
@@ -285,6 +333,15 @@ async fn on_button(bot: Bot, q: CallbackQuery, cfg: Arc<Config>) -> ResponseResu
             &cfg,
             Request::SetManual {
                 percent: p.parse().unwrap_or(100.0),
+                for_secs: None,
+            },
+        )
+        .await
+    } else if let Some(name) = data.strip_prefix("policy:") {
+        apply(
+            &cfg,
+            Request::SetPolicy {
+                name: name.to_string(),
                 for_secs: None,
             },
         )
@@ -440,5 +497,19 @@ mod tests {
         assert!(parse_fan_args("").is_err());
         assert!(parse_fan_args("fast").is_err());
         assert!(parse_fan_args("50 soon").is_err());
+    }
+
+    #[test]
+    fn policy_args() {
+        assert_eq!(parse_policy_args(" ").unwrap(), Request::Status);
+        assert_eq!(parse_policy_args("clear").unwrap(), Request::ClearPolicy);
+        assert_eq!(
+            parse_policy_args("cool 2h").unwrap(),
+            Request::SetPolicy {
+                name: "cool".into(),
+                for_secs: Some(7200)
+            }
+        );
+        assert!(parse_policy_args("cool soon").is_err());
     }
 }
