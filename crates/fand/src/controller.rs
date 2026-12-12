@@ -103,6 +103,12 @@ impl Controller {
         self.utc_offset = utc_offset;
         match readings {
             Ok(z) => {
+                if self.sensor_failures > 0 {
+                    log::info!(
+                        "sensor reads work again after {} failure(s)",
+                        self.sensor_failures
+                    );
+                }
                 self.sensor_failures = 0;
                 self.max_temp = max_celsius(&z);
                 if let Some(t) = self.max_temp {
@@ -116,6 +122,9 @@ impl Controller {
             Err(e) => {
                 self.sensor_failures += 1;
                 log::warn!("sensor read failed ({}x): {e:#}", self.sensor_failures);
+                if self.sensor_failures == self.safety.max_sensor_failures {
+                    log::warn!("sensor fault: fan forced to 100 %");
+                }
             }
         }
         if self.manual.is_some_and(|m| now >= m.until) {
@@ -127,7 +136,10 @@ impl Controller {
             .as_ref()
             .is_some_and(|c| c.until.is_some_and(|u| now >= u))
         {
-            log::info!("chosen policy expired, back to the schedule");
+            log::info!(
+                "chosen policy {} expired",
+                self.chosen.as_ref().map_or("", |c| &c.name)
+            );
             self.chosen = None;
         }
         self.rpm = rpm;
@@ -145,12 +157,16 @@ impl Controller {
         } else {
             match self.smoothed {
                 Some(t) => {
-                    let (name, _, _) = self.active_policy(now);
+                    let (name, source, _) = self.active_policy(now);
                     let name = name.to_string();
                     let policy = self.policies.get_mut(&name).expect("validated");
                     if self.driving.as_ref() != Some(&name) {
                         // Bumpless transfer: continue from the current speed.
-                        log::info!("policy {name} takes over at {:.0} %", self.duty);
+                        log::info!(
+                            "policy {name} ({}) takes over at {:.0} %",
+                            source_name(source),
+                            self.duty
+                        );
                         policy.bump(self.duty, t);
                     }
                     let d = policy.update(t, self.dt);
@@ -243,7 +259,19 @@ impl Controller {
             Some(r) if self.duty >= self.safety.stall_min_duty && r < self.safety.stall_rpm => {
                 self.stall_ticks += 1
             }
-            _ => self.stall_ticks = 0,
+            _ => {
+                if self.stall_ticks >= STALL_TICKS {
+                    log::info!("fan spinning again");
+                }
+                self.stall_ticks = 0
+            }
+        }
+        if self.stall_ticks == STALL_TICKS {
+            log::warn!(
+                "fan stalled: {:.0} RPM at {:.0} %",
+                self.rpm.unwrap_or_default(),
+                self.duty
+            );
         }
     }
 
@@ -293,7 +321,9 @@ impl Controller {
         match req {
             Request::Status => Response::Status(self.status(now)),
             Request::Auto => {
-                self.manual = None;
+                if self.manual.take().is_some() {
+                    log::info!("manual override cleared, back to auto");
+                }
                 Response::Ok
             }
             Request::SetManual { percent, for_secs } => {
@@ -305,9 +335,11 @@ impl Controller {
                         "duration must be 1..={MAX_MANUAL_SECS} seconds"
                     ));
                 }
+                let secs = for_secs.unwrap_or(self.safety.default_manual_sec);
+                log::info!("manual override: {percent:.0} % for {}", duration(secs));
                 self.manual = Some(Manual {
                     percent,
-                    until: now + for_secs.unwrap_or(self.safety.default_manual_sec),
+                    until: now + secs,
                 });
                 if self.level() != Level::Normal {
                     return Response::Error(format!(
@@ -338,12 +370,20 @@ impl Controller {
                         .map(|m| Self::in_minutes(now, m)),
                     (None, None) => None,
                 };
-                log::info!("policy {name} chosen by hand");
+                match until {
+                    Some(u) => log::info!(
+                        "policy {name} chosen by hand for {}",
+                        duration(u.saturating_sub(now))
+                    ),
+                    None => log::info!("policy {name} chosen by hand, until changed"),
+                }
                 self.chosen = Some(Chosen { name, until });
                 Response::Ok
             }
             Request::ClearPolicy => {
-                self.chosen = None;
+                if let Some(c) = self.chosen.take() {
+                    log::info!("chosen policy {} cleared", c.name);
+                }
                 Response::Ok
             }
             Request::History {
@@ -358,6 +398,18 @@ impl Controller {
             }
         }
     }
+}
+
+fn source_name(s: PolicySource) -> &'static str {
+    match s {
+        PolicySource::Manual => "chosen by hand",
+        PolicySource::Schedule => "schedule",
+        PolicySource::Default => "default",
+    }
+}
+
+fn duration(secs: u64) -> humantime::FormattedDuration {
+    humantime::format_duration(std::time::Duration::from_secs(secs))
 }
 
 #[cfg(test)]

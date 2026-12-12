@@ -85,6 +85,17 @@ async fn main() -> Result<()> {
         (Box::new(thermal), Box::new(fan), open_tach(&cfg)?)
     };
 
+    let schedule = match &cfg.schedule {
+        Some(s) if s.enabled => format!("{} entries", s.entries.len()),
+        Some(_) => "disabled".into(),
+        None => "none".into(),
+    };
+    log::info!(
+        "policies: {}; default {}; schedule: {schedule}",
+        cfg.policy.keys().cloned().collect::<Vec<_>>().join(", "),
+        cfg.default_policy
+    );
+
     let history_cap = (cfg.history_hours as u64 * 3_600_000 / cfg.interval_ms) as usize;
     let ctl: Shared<Controller> = Arc::new(Mutex::new(Controller::new(&cfg, history_cap)));
 
