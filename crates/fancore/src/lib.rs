@@ -5,6 +5,7 @@
 //! tested on a laptop with the implementations in [`mock`].
 
 pub mod curve;
+pub mod logging;
 pub mod mock;
 pub mod pi;
 pub mod policy;
